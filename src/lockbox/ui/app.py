@@ -20,7 +20,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .. import __version__
 from ..core import backup as backup_mod
@@ -86,6 +86,9 @@ class LockboxApp(tk.Tk):
         self.query = tk.StringVar()
         self.status = tk.StringVar(value="Locked")
         self.visible: List[Item] = []
+        # (column, descending). Favourites-first is the stored default, which
+        # is what "title" ascending reproduces.
+        self.sort: Tuple[str, bool] = ("title", False)
         self.selected: Optional[Item] = None
         self._pending_new: Optional[Item] = None  # drafted by ^N, added on save
         self._totp_job = None
@@ -419,7 +422,10 @@ class LockboxApp(tk.Tk):
         self.list_caption = tk.StringVar(value=theme.caption("items"))
         ttk.Label(meta_row, textvariable=self.list_caption, style="Caption.TLabel").pack(
             side="left")
-        ttk.Label(meta_row, text="type:  user:  tag:  fav:true  has:totp",
+        # Search-syntax reminder. Kept short: the list pane is the first thing
+        # to lose width when the window is narrowed, and a longer line is the
+        # part that gets clipped.
+        ttk.Label(meta_row, text="filters:  type:  tag:  fav:true  has:totp",
                   style="Faint.TLabel").pack(side="right")
 
         list_wrap = ttk.Frame(middle)
@@ -427,13 +433,18 @@ class LockboxApp(tk.Tk):
         columns = ("flag", "title", "username", "type")
         self.tree = ttk.Treeview(list_wrap, columns=columns, show="headings",
                                  selectmode="browse")
-        for column, heading, width, anchor in (
-            ("flag", "", 26, "center"),
-            ("title", theme.caption("title"), 240, "w"),
-            ("username", theme.caption("username"), 190, "w"),
-            ("type", theme.caption("type"), 100, "w"),
+        self._headings = {
+            "flag": "", "title": theme.caption("title"),
+            "username": theme.caption("username"), "type": theme.caption("type"),
+        }
+        for column, width, anchor in (
+            ("flag", 26, "center"),
+            ("title", 240, "w"),
+            ("username", 190, "w"),
+            ("type", 100, "w"),
         ):
-            self.tree.heading(column, text=heading, anchor=anchor)
+            self.tree.heading(column, text=self._headings[column], anchor=anchor,
+                              command=lambda c=column: self._sort_by(c))
             self.tree.column(column, width=width, anchor=anchor,
                              stretch=(column == "title"))
         scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=self.tree.yview)
@@ -694,7 +705,7 @@ class LockboxApp(tk.Tk):
         _key, label, filter_query = CATEGORIES[selected_index]
         query = " ".join(part for part in (filter_query, self.query.get()) if part)
         items = self.vault.items()
-        self.visible = vault_search(items, query)
+        self.visible = self._sorted(vault_search(items, query))
 
         self.tree.delete(*self.tree.get_children())
         for position, item in enumerate(self.visible):
@@ -719,6 +730,29 @@ class LockboxApp(tk.Tk):
             self.empty_label.place(x=theme.PAD_MD, y=theme.ROW_HEIGHT + theme.PAD_MD)
         self._refresh_sidebar_counts(items, selected_index)
         self.vault.touch_activity()
+
+    def _sorted(self, items: List[Item]) -> List[Item]:
+        column, descending = self.sort
+        if column == "flag":
+            key = lambda item: (not item.favorite, item.title.lower())  # noqa: E731
+        elif column == "type":
+            key = lambda item: (item.type, item.title.lower())  # noqa: E731
+        elif column == "username":
+            key = lambda item: (item.username.lower(), item.title.lower())  # noqa: E731
+        else:
+            key = lambda item: item.title.lower()  # noqa: E731
+        return sorted(items, key=key, reverse=descending)
+
+    def _sort_by(self, column: str) -> None:
+        """Clicking the heading sorts; clicking the same one again reverses."""
+        current, descending = self.sort
+        self.sort = (column, not descending if column == current else False)
+        for name, text in self._headings.items():
+            marker = ""
+            if name == self.sort[0] and text:
+                marker = "  ↓" if self.sort[1] else "  ↑"
+            self.tree.heading(name, text=text + marker)
+        self.refresh_list()
 
     def _refresh_sidebar_counts(self, items, selected_index: int) -> None:
         """Right-align a live count against each category.

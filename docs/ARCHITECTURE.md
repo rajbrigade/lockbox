@@ -71,7 +71,11 @@ The CLI never polls at all — it unlocks, does one thing, and locks in a
 ## Lazy loading
 
 `tools/__init__.py` declares tools as data (`id`, `category`, `"module:function"`,
-summary) and imports the module on first call. Starting Lockbox does not import
+summary) and imports the module on first call. `Tool.params()` describes a
+tool's keyword arguments by introspecting that function, which is what the
+Micro Tools window builds its forms from -- so a new registry entry is usable in
+the GUI without a hand-written form. Describing a tool imports its module, so
+only the selected tool pays that cost. Starting Lockbox does not import
 the QR encoder, the regex tester or the hash tools. `import lockbox.core.vault`
 costs 55 ms, most of which is `cryptography` pulling in OpenSSL.
 
