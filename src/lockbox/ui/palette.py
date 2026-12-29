@@ -81,7 +81,7 @@ class CommandPalette(tk.Toplevel):
         self.entry.pack(side="left", fill="x", expand=True)
 
         self.listbox = tk.Listbox(
-            container, height=10, activestyle="none", borderwidth=0,
+            container, exportselection=False, height=10, activestyle="none", borderwidth=0,
             highlightthickness=0, background=theme.BG_ALT, foreground=theme.FG_DIM,
             selectbackground=theme.ACCENT, selectforeground="#ffffff",
             font=fonts["mono"],

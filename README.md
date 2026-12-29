@@ -86,6 +86,24 @@ lockbox init
 lockbox gui
 ```
 
+Copying from the item list:
+
+| Keys | Copies |
+|---|---|
+| `Ctrl+C` (list focused) or `Ctrl+Shift+C` | Password |
+| `Ctrl+Shift+U` | Username |
+| `Ctrl+Shift+W` | URL |
+| `Ctrl+Shift+O` | Current TOTP code |
+
+Double-clicking a row copies its password, or its username from that column.
+Right-click a row or any text field for a menu. Everything copied inside Lockbox
+is cleared after the delay in Settings, and on Windows is kept out of the
+clipboard history (`Win+V`) and cloud clipboard.
+
+Switching items, starting a new one, locking or quitting with unsaved edits asks
+whether to save them. Auto-lock does not wait for an answer: it discards the
+edits and says so on the unlock screen.
+
 ### Items
 
 Add an item:

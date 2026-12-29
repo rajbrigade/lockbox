@@ -10,6 +10,7 @@
                        |             |
       vault.py  vaultfile.py  crypto.py  kdf.py  model.py
       search.py  audit.py  backup.py  portio.py  breach.py  clipboard.py
+      winclip.py (Windows only)
                        |
                     tools/  (41 lazily-imported micro-tools)
 ```
@@ -36,9 +37,10 @@ and nothing else. There are no cycles.
 | `core/backup.py` | 176 | Create, list, prune, verify, restore. |
 | `core/portio.py` | 382 | CSV/JSON import mapping, exports, plaintext guardrails. |
 | `core/breach.py` | 205 | Optional local dataset, binary search on disk. |
-| `core/clipboard.py` | 148 | Backends, owner-checked timed clearing. |
+| `core/clipboard.py` | 181 | Backends, owner-checked timed clearing. |
+| `core/winclip.py` | 125 | Native Windows clipboard, kept out of history and cloud sync. |
 | `tools/*` | 2,045 | The micro-tools, each a pure function. |
-| `ui/*` | 1,344 | Tk window, command palette, tools window, theme. |
+| `ui/*` | 3,074 | Tk window, copy/paste handling, command palette, tools window, theme. |
 | `cli.py` | 824 | Every command, plus the offline self-test. |
 
 ## Data flow

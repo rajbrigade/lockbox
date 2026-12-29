@@ -28,7 +28,7 @@ BLOCK = "█"
 
 
 class ToolsWindow(tk.Toplevel):
-    def __init__(self, parent, copy_fn: Callable[[str], None]):
+    def __init__(self, parent, copy_fn: Callable[[str], bool]):
         super().__init__(parent)
         self.copy_fn = copy_fn
         self.title("Micro Tools - all local")
@@ -131,7 +131,8 @@ class ToolsWindow(tk.Toplevel):
         if not text:
             self._say("Nothing to copy.", "bad")
             return
-        self.copy_fn(text)
+        if not self.copy_fn(text):
+            return
         self._say(f"{what} copied to the clipboard.", "ok")
 
     # ------------------------------------------------------------ helpers --

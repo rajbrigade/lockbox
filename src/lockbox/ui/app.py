@@ -34,7 +34,7 @@ from ..core.model import ITEM_TYPES, TYPE_LABELS, Item
 from ..core.search import search as vault_search
 from ..core.vault import Vault, default_vault_path
 from ..tools.otp import current as totp_current, parse_otpauth
-from . import theme
+from . import editing, theme
 from .palette import Command, CommandPalette
 from .tools_view import ToolsWindow
 
@@ -91,6 +91,8 @@ class LockboxApp(tk.Tk):
         self.sort: Tuple[str, bool] = ("title", False)
         self.selected: Optional[Item] = None
         self._pending_new: Optional[Item] = None  # drafted by ^N, added on save
+        self._loaded: tuple = ()  # the form as last loaded or saved; see _edited
+        self._asking = False  # the unsaved-changes question is on screen
         self._totp_job = None
         self._unlocking = False
         self._unlock_result = None
@@ -101,9 +103,23 @@ class LockboxApp(tk.Tk):
 
         self.unlock_frame = self._build_unlock()
         self.path_var.trace_add("write", self._sync_create_mode)
-        self.main_frame = self._build_main()
+        # main_frame is placed inside this at an explicit size so that a window
+        # drag does not lay it out on every pixel; see _host_resized.
+        self.main_host = ttk.Frame(self)
+        self.main_host.bind("<Configure>", self._host_resized)
+        self._resize_job = None
+        self.main_frame = self._build_main(self.main_host)
+        self.main_frame.place(x=0, y=0)
         self._show_unlock()
         self._bind_keys()
+        self._row_menu = editing.make_menu(self)
+        self._clip_status = ""  # the countdown text we last showed, if any
+        self._clip_label = ""
+        editing.Editing(
+            self, copy=self._copy, touched=self._note_activity,
+            # The master password never leaves its field; item secrets may.
+            may_copy=lambda widget: widget in (self.password_field, self.totp_field),
+        )
         self.protocol("WM_DELETE_WINDOW", self._quit)
         self.after(1000, self._tick)
 
@@ -218,7 +234,7 @@ class LockboxApp(tk.Tk):
             self.path_var.set(path)
 
     def _show_unlock(self) -> None:
-        self.main_frame.pack_forget()
+        self.main_host.pack_forget()
         self.unlock_frame.pack(fill="both", expand=True)
         self.password_var.set("")
         self.confirm_var.set("")
@@ -250,7 +266,7 @@ class LockboxApp(tk.Tk):
     def _unlock(self) -> None:
         """Start unlocking. The KDF runs on a worker thread.
 
-        Argon2id at 64 MiB takes a noticeable fraction of a second -- longer on
+        Argon2id at 256 MiB takes a noticeable fraction of a second -- longer on
         a slow disk or a frozen build -- and doing it on the UI thread freezes
         the window, which looks like a hang. This is the only thread Lockbox
         ever starts: it lives for one key derivation and then ends. No secret
@@ -291,6 +307,7 @@ class LockboxApp(tk.Tk):
             try:
                 if vault.exists:
                     vault.unlock(password)
+                    vault.upgrade_kdf(password)
                 else:
                     vault.create(password)
                 self._unlock_result = ("ok", vault)
@@ -334,20 +351,40 @@ class LockboxApp(tk.Tk):
             self.password_entry.focus_set()
             return
         self.vault = payload
-        self.clipboard_helper = Clipboard(tk_widget=self, schedule=self._schedule)
         self.unlock_message.configure(text="")
         self._finish_unlock()
 
     def _finish_unlock(self) -> None:
-        self.unlock_frame.pack_forget()
-        self.main_frame.pack(fill="both", expand=True)
+        # Fill and size the panes before showing them, so they are laid out and
+        # painted once. The host takes over the slot the unlock screen had.
         self.refresh()
+        self.main_frame.place_configure(width=self.unlock_frame.winfo_width(),
+                                        height=self.unlock_frame.winfo_height())
+        self.unlock_frame.pack_forget()
+        self.main_host.pack(fill="both", expand=True)
         self.search_entry.focus_set()
         self._check_backup_reminder()
 
+    # ------------------------------------------------------------- resize --
+    def _host_resized(self, _event=None) -> None:
+        """Lay the panes out at most every 150 ms while the window is dragged.
+
+        Every ttk widget is a native window, and moving all hundred-odd of them
+        takes over 100 ms, so following each drag event made resizing crawl.
+        """
+        if self._resize_job is None:
+            self._resize_job = self.after(150, self._fit_main)
+
+    def _fit_main(self) -> None:
+        if self._resize_job is not None:
+            self.after_cancel(self._resize_job)
+            self._resize_job = None
+        self.main_frame.place_configure(width=self.main_host.winfo_width(),
+                                        height=self.main_host.winfo_height())
+
     # --------------------------------------------------------------- main --
-    def _build_main(self) -> ttk.Frame:
-        frame = ttk.Frame(self)
+    def _build_main(self, parent) -> ttk.Frame:
+        frame = ttk.Frame(parent)
 
         # ---- sidebar ------------------------------------------------------
         sidebar = ttk.Frame(frame, style="Alt.TFrame", width=210)
@@ -371,8 +408,10 @@ class LockboxApp(tk.Tk):
         # Listbox rows stay 1:1 with CATEGORIES -- refresh_list() maps the
         # selected index straight back into that tuple, so no header or spacer
         # row may ever be inserted here.
+        # Without exportselection=False, selecting text in any field would take
+        # the selection from here and silently reset the category filter.
         self.sidebar_list = tk.Listbox(
-            sidebar, height=len(CATEGORIES), activestyle="none", borderwidth=0,
+            sidebar, exportselection=False, height=len(CATEGORIES), activestyle="none", borderwidth=0,
             highlightthickness=0, background=theme.BG_ALT, foreground=theme.FG_DIM,
             selectbackground=theme.ACCENT_MUTED, selectforeground=theme.ACCENT_BRIGHT,
             font=self.fonts["mono"],
@@ -394,7 +433,7 @@ class LockboxApp(tk.Tk):
             ("Micro tools", "^T", self.show_tools),
             ("Settings", "", self.show_settings),
             ("Backup now", "^B", self.make_backup),
-            ("Lock vault", "^L", self.lock),
+            ("Lock vault", "^L", self.request_lock),
         ):
             text = f"{label:<15}{hint}" if hint else label
             ttk.Button(actions, text=text, style="Ghost.TButton",
@@ -458,6 +497,10 @@ class LockboxApp(tk.Tk):
         self.tree.tag_configure("fav", foreground=theme.ACCENT_BRIGHT)
         self.tree.bind("<<TreeviewSelect>>", self._selection_changed)
         self.tree.bind("<Delete>", lambda _e: self.delete_item())
+        self.tree.bind("<<Copy>>", lambda _e: self.copy_password())
+        self.tree.bind("<Double-Button-1>", self._row_double_clicked)
+        for sequence in editing.context_events():
+            self.tree.bind(sequence, self._show_row_menu)
 
         # Placed (not packed) inside the list area: an empty-state line packed
         # after an expanding Treeview lands at the bottom of the pane, nowhere
@@ -523,13 +566,16 @@ class LockboxApp(tk.Tk):
             body.pack(fill="x", pady=(theme.PAD_SM, 0))
             return body
 
-        def row(parent_frame, label: str, key: str, secret: bool = False):
+        def row(parent_frame, label: str, key: str, secret: bool = False, copy=None):
             container = ttk.Frame(parent_frame)
             container.pack(fill="x", pady=theme.PAD_XS)
             ttk.Label(container, text=label.lower(), width=9,
                       style="Field.TLabel").pack(side="left")
             entry = ttk.Entry(container, textvariable=self.fields[key],
                               show="\u2022" if secret else "")
+            if copy is not None:
+                ttk.Button(container, text="copy", style="Ghost.TButton", width=5,
+                           command=copy).pack(side="right", padx=(theme.PAD_XS, 0))
             entry.pack(side="left", fill="x", expand=True)
             # Typing is activity. Without this the idle timer only saw list and
             # selection changes, so the vault auto-locked mid-edit.
@@ -538,8 +584,8 @@ class LockboxApp(tk.Tk):
 
         identity = section("identity", first=True)
         row(identity, "Title", "title")
-        row(identity, "Username", "username")
-        row(identity, "URL", "url")
+        row(identity, "Username", "username", copy=self.copy_username)
+        row(identity, "URL", "url", copy=self.copy_url)
 
         secret_box = section("secret")
         self.password_field = row(secret_box, "Password", "password", secret=True)
@@ -568,7 +614,7 @@ class LockboxApp(tk.Tk):
                    command=self.fill_generated).pack(side="left", padx=(theme.PAD_XS, 0))
 
         totp_box = section("two-factor")
-        row(totp_box, "TOTP", "totp_secret", secret=True)
+        self.totp_field = row(totp_box, "TOTP", "totp_secret", secret=True)
         code_row = ttk.Frame(totp_box)
         code_row.pack(fill="x", pady=(theme.PAD_SM, 0), padx=(theme.PAD_SM * 12, 0))
         self.totp_label = ttk.Label(code_row, text="\u2014", style="Code.TLabel")
@@ -591,7 +637,7 @@ class LockboxApp(tk.Tk):
             side="left", padx=theme.PAD_MD)
 
         notes_box = section("notes")
-        self.notes = tk.Text(notes_box, height=4, wrap="word", background=theme.BG_INPUT,
+        self.notes = tk.Text(notes_box, height=4, wrap="word", undo=True, background=theme.BG_INPUT,
                              foreground=theme.FG, insertbackground=theme.ACCENT_BRIGHT,
                              borderwidth=0, highlightthickness=1,
                              highlightbackground=theme.RULE, highlightcolor=theme.ACCENT,
@@ -628,18 +674,21 @@ class LockboxApp(tk.Tk):
         """
         binds = {
             "<Control-k>": self.show_palette,
-            "<Control-l>": self.lock,
+            "<Control-l>": self.request_lock,
             "<Control-f>": lambda: self.search_entry.focus_set(),
             "<Control-n>": self.new_item,
             "<Control-s>": self.save_item,
             "<Control-Shift-C>": self.copy_password,
+            "<Control-Shift-U>": self.copy_username,
+            "<Control-Shift-W>": self.copy_url,
+            "<Control-Shift-O>": self.copy_totp,
             "<Control-b>": self.make_backup,
             "<Control-t>": self.show_tools,
         }
         if sys.platform == "darwin":
             binds.update({
                 "<Command-k>": self.show_palette,
-                "<Command-l>": self.lock,
+                "<Command-l>": self.request_lock,
                 "<Command-f>": lambda: self.search_entry.focus_set(),
                 "<Command-n>": self.new_item,
                 "<Command-s>": self.save_item,
@@ -673,7 +722,13 @@ class LockboxApp(tk.Tk):
 
     # ------------------------------------------------------------ refresh --
     def refresh(self) -> None:
+        """Redraw after the vault's contents changed.
+
+        Searching and switching category only need refresh_list(): they cannot
+        change the sidebar counts, which cost a search per category.
+        """
         self.refresh_list()
+        self._refresh_sidebar_counts()
         self.status.set(
             f"unlocked  \u2022  {len(self.vault.items())} items  \u2022  "
             f"{os.path.basename(self.vault.path)}  \u2022  {self.vault.kdf_description()}"
@@ -704,20 +759,19 @@ class LockboxApp(tk.Tk):
         selected_index = index[0] if index else 0
         _key, label, filter_query = CATEGORIES[selected_index]
         query = " ".join(part for part in (filter_query, self.query.get()) if part)
-        items = self.vault.items()
-        self.visible = self._sorted(vault_search(items, query))
+        self.visible = self._sorted(vault_search(self.vault.items(), query))
 
         self.tree.delete(*self.tree.get_children())
+        insert, tree = self.tree.tk.call, str(self.tree)
         for position, item in enumerate(self.visible):
             tags = ["odd" if position % 2 else "even"]
             if item.favorite:
                 tags.append("fav")
-            self.tree.insert(
-                "", "end", iid=item.id, tags=tuple(tags),
-                values=("\u2605" if item.favorite else "",
-                        item.title, item.username,
-                        TYPE_LABELS.get(item.type, item.type)),
-            )
+            # Straight to Tcl: ttk's insert() formats every value in Python,
+            # which adds up over a few thousand rows.
+            insert(tree, "insert", "", "end", "-id", item.id, "-tags", tuple(tags),
+                   "-values", ("\u2605" if item.favorite else "", item.title, item.username,
+                               TYPE_LABELS.get(item.type, item.type)))
 
         self.list_caption.set(theme.caption(label) + f"   {len(self.visible)}")
         if self.visible:
@@ -728,7 +782,6 @@ class LockboxApp(tk.Tk):
                 if self.query.get() else "nothing here yet \u2014 press ^N to add an item"
             )
             self.empty_label.place(x=theme.PAD_MD, y=theme.ROW_HEIGHT + theme.PAD_MD)
-        self._refresh_sidebar_counts(items, selected_index)
         self.vault.touch_activity()
 
     def _sorted(self, items: List[Item]) -> List[Item]:
@@ -754,13 +807,16 @@ class LockboxApp(tk.Tk):
             self.tree.heading(name, text=text + marker)
         self.refresh_list()
 
-    def _refresh_sidebar_counts(self, items, selected_index: int) -> None:
+    def _refresh_sidebar_counts(self) -> None:
         """Right-align a live count against each category.
 
-        Rewriting the Listbox clears its selection, so the caller\'s index is
-        restored afterwards -- otherwise the next refresh would silently fall
-        back to "All Items".
+        Rewriting the Listbox clears its selection, so it is restored
+        afterwards -- otherwise the next refresh would silently fall back to
+        "All Items".
         """
+        items = self.vault.items()
+        selection = self.sidebar_list.curselection()
+        selected_index = selection[0] if selection else 0
         width = 18
         self.sidebar_list.delete(0, tk.END)
         for _key, label, filter_query in CATEGORIES:
@@ -772,14 +828,56 @@ class LockboxApp(tk.Tk):
     def _category_changed(self, _event=None) -> None:
         self.refresh_list()
 
+    # ---------------------------------------------------- unsaved changes --
+    def _form(self) -> tuple:
+        """Everything Save would write, as it stands on screen."""
+        return (*(var.get() for var in self.fields.values()), self.type_var.get(),
+                bool(self.favorite_var.get()), self.notes.get("1.0", "end-1c"))
+
+    def _edited(self) -> bool:
+        return self.selected is not None and self._form() != self._loaded
+
+    def _confirm_leave(self) -> bool:
+        """Offer to save edits before the form is replaced. False means stay."""
+        if self._asking:
+            return False
+        if not self._edited():
+            return True
+        title = self.fields["title"].get().strip() or "(untitled)"
+        self._asking = True
+        try:
+            choice = messagebox.askyesnocancel(
+                "Unsaved changes", f"Save changes to {title!r}?", parent=self)
+        finally:
+            self._asking = False
+        # Timers keep running behind the question, so auto-lock may have fired.
+        if choice is None or not self.vault.unlocked:
+            return False
+        if choice:
+            return self.save_item()
+        self._loaded = self._form()  # discarded, so do not ask again
+        return True
+
     def _selection_changed(self, _event=None) -> None:
         selection = self.tree.selection()
         if not selection:
             return
         try:
             item = self.vault.get(selection[0])
-        except KeyError:
+        except (KeyError, LockboxError):
             return
+        if self._edited():
+            if self.selected is not None and item.id == self.selected.id:
+                return  # the same row again, e.g. after a search; keep the edits
+            if not self._confirm_leave():
+                if self.vault.unlocked and self.selected is not None:
+                    if self.tree.exists(self.selected.id):
+                        self.tree.selection_set(self.selected.id)
+                    else:
+                        self.tree.selection_remove(*self.tree.selection())
+                return
+            if self.tree.exists(item.id):  # saving selected the old row
+                self.tree.selection_set(item.id)
         self._pending_new = None  # selecting a stored row abandons the draft
         self.selected = item
         self.detail_title.set(item.title or "(untitled)")
@@ -795,8 +893,10 @@ class LockboxApp(tk.Tk):
         self.favorite_var.set(item.favorite)
         self.notes.delete("1.0", tk.END)
         self.notes.insert("1.0", item.notes)
+        self.notes.edit_reset()  # undo must not bring back another item's notes
         self.reveal_var.set(False)
         self.password_field.configure(show="\u2022")
+        self._loaded = self._form()
         self._update_totp()
         self.vault.touch_activity()
 
@@ -859,6 +959,7 @@ class LockboxApp(tk.Tk):
         for var in self.fields.values():
             var.set("")
         self.notes.delete("1.0", tk.END)
+        self.notes.edit_reset()
         self.detail_title.set("No item selected")
         self.detail_id.set("")
         self.totp_label.configure(text="\u2014")
@@ -867,15 +968,16 @@ class LockboxApp(tk.Tk):
         self.strength_meter.configure(text="")
         self.strength_label.configure(text="")
         self.strength_note.configure(text="")
+        self._loaded = self._form()
 
-    def new_item(self) -> None:
+    def new_item(self, item_type: str = "login") -> None:
         """Open a blank draft. Nothing reaches the vault until Save.
 
         Adding the item up front marked the vault dirty, so every abandoned
         "New item" was written out by the next lock or quit and the vault filled
         with blank rows. The draft is held here instead and only added on save.
         """
-        if not self.vault.unlocked:
+        if not self.vault.unlocked or not self._confirm_leave():
             return
         # An active search or category filter would hide the row once it is
         # saved, so clear the filter now rather than after the write.
@@ -885,21 +987,23 @@ class LockboxApp(tk.Tk):
         self.refresh_list()
         self.tree.selection_remove(*self.tree.selection())
 
-        self._pending_new = Item(type="login")
+        self._pending_new = Item(type=item_type)
         self.selected = self._pending_new
         self._clear_detail()
         self.detail_title.set("New item")
         self.detail_id.set("unsaved")
-        self.type_var.set("login")
+        self.type_var.set(item_type)
         self.favorite_var.set(False)
+        self._loaded = self._form()
         self.reveal_var.set(False)
         self.password_field.configure(show="•")
         self.status.set("New item - press ^S to save it into the vault")
         self.detail.focus_set()
 
-    def save_item(self) -> None:
+    def save_item(self) -> bool:
+        """Write the form into the vault. False if it was not saved."""
         if not (self.vault.unlocked and self.selected):
-            return
+            return False
         item = self.selected
 
         # Validate everything that can be rejected *before* touching the item.
@@ -911,7 +1015,7 @@ class LockboxApp(tk.Tk):
                 config = parse_otpauth(secret)  # validates
             except ValueError as exc:
                 messagebox.showerror("TOTP", f"Not a usable TOTP secret: {exc}")
-                return
+                return False
             totp_secret = secret if secret.lower().startswith("otpauth://") else config.secret
         else:
             totp_secret = ""
@@ -939,13 +1043,15 @@ class LockboxApp(tk.Tk):
             self.vault.save()
         except OSError as exc:
             messagebox.showerror("Save failed", str(exc))
-            return
+            return False
         self._pending_new = None
+        self._loaded = self._form()
         self.refresh()
         if self.tree.exists(item.id):
             self.tree.selection_set(item.id)
             self.tree.see(item.id)
         self.status.set(f"Saved {item.title} at {time.strftime('%H:%M:%S')}")
+        return True
 
     def delete_item(self) -> None:
         if not (self.vault.unlocked and self.selected):
@@ -971,31 +1077,102 @@ class LockboxApp(tk.Tk):
         self.reveal_var.set(True)
         self._toggle_reveal()
 
-    def _copy(self, text: str, label: str) -> None:
+    def _copy(self, text: str, label: str) -> bool:
         if not text:
-            return
+            if self.vault.unlocked:
+                self.status.set(f"No {label} to copy")
+            return False
         seconds = int(self.vault.settings.get("clipboard_clear_seconds", 20)) \
             if self.vault.unlocked else 20
         try:
             self.clipboard_helper.copy(text, clear_after=seconds)
         except ClipboardUnavailable as exc:
             messagebox.showerror("Clipboard", str(exc))
+            return False
+        self._clip_label = label
+        self._clip_status = f"{label} copied" + (
+            f" - clipboard clears in {seconds}s" if seconds else "")
+        self.status.set(self._clip_status)
+        return True
+
+    def _update_clip_status(self) -> None:
+        """Count the clear down, unless a newer message has taken the bar."""
+        if not self._clip_status or self.status.get() != self._clip_status:
             return
-        self.status.set(f"{label} copied - clipboard clears in {seconds}s")
+        left = self.clipboard_helper.seconds_until_clear()
+        if left is not None:
+            self._clip_status = f"{self._clip_label} copied - clipboard clears in {left}s"
+            self.status.set(self._clip_status)
+        elif " clears in " in self._clip_status:
+            self._clip_status = ""
+            self.status.set("Clipboard timer finished")
 
     def copy_password(self) -> None:
         self._copy(self.fields["password"].get(), "Password")
 
+    def copy_username(self) -> None:
+        self._copy(self.fields["username"].get(), "Username")
+
+    def copy_url(self) -> None:
+        self._copy(self.fields["url"].get(), "URL")
+
+    def copy_notes(self) -> None:
+        self._copy(self.notes.get("1.0", "end-1c"), "Notes")
+
+    def _row_double_clicked(self, event) -> None:
+        """Copy the username from its own column, the password from any other."""
+        if not self.tree.identify_row(event.y):
+            return  # a heading, or the space below the last row
+        if self.tree.column(self.tree.identify_column(event.x), "id") == "username":
+            self.copy_username()
+        else:
+            self.copy_password()
+
+    def _show_row_menu(self, event) -> None:
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        if self.selected is None or row != self.selected.id:
+            if not self._confirm_leave() or not self.tree.exists(row):
+                return
+            # Load it now: the menu copies from the form, and the selection
+            # event might not have been handled by the time it is used.
+            self.tree.selection_set(row)
+            self._selection_changed()
+        self.tree.focus_set()
+        item = self.vault.get(row)
+        menu = self._row_menu
+        menu.delete(0, tk.END)
+        for label, keys, command, value in (
+            ("Copy password", "Ctrl+C", self.copy_password, item.password),
+            ("Copy username", "Ctrl+Shift+U", self.copy_username, item.username),
+            ("Copy URL", "Ctrl+Shift+W", self.copy_url, item.url),
+            ("Copy TOTP code", "Ctrl+Shift+O", self.copy_totp, item.totp_secret),
+            ("Copy notes", "", self.copy_notes, item.notes),
+        ):
+            menu.add_command(label=label, accelerator=keys, command=command,
+                             state="normal" if value else "disabled")
+        menu.add_separator()
+        menu.add_command(label="Delete", accelerator="Del", command=self.delete_item)
+        editing.popup(menu, event)
+
     def copy_totp(self) -> None:
         secret = self.fields["totp_secret"].get().strip()
         if not secret:
+            self._copy("", "TOTP code")
             return
         try:
             self._copy(totp_current(parse_otpauth(secret))["code"], "TOTP code")
         except ValueError as exc:
             messagebox.showerror("TOTP", str(exc))
 
+    def request_lock(self) -> None:
+        """Lock because the user asked to, so there is someone to answer."""
+        if self._confirm_leave():
+            self.lock()
+
     def lock(self) -> None:
+        """Lock at once, dropping any unsaved edits."""
         if self.vault.unlocked:
             if self.vault.dirty:
                 try:
@@ -1150,7 +1327,11 @@ class LockboxApp(tk.Tk):
         if len(first) < 8:
             messagebox.showerror("Master password", "Use at least 8 characters.")
             return
-        self.vault.change_master_password(first.encode("utf-8"))
+        try:
+            self.vault.change_master_password(first.encode("utf-8"))
+        except (OSError, MemoryError, LockboxError) as exc:
+            messagebox.showerror("Master password", f"Not changed: {exc}")
+            return
         messagebox.showinfo("Master password",
                             "Changed. Existing backups still open with the old password.")
 
@@ -1219,6 +1400,8 @@ class LockboxApp(tk.Tk):
         )
 
     def do_restore(self) -> None:
+        if not self._confirm_leave():  # restoring ends by locking
+            return
         path = filedialog.askopenfilename(title="Restore backup",
                                           filetypes=[("Lockbox vault", "*.lbx")])
         if not path:
@@ -1249,13 +1432,16 @@ class LockboxApp(tk.Tk):
     def show_palette(self) -> None:
         commands = [
             Command("search", "Search vault", "Ctrl+F", lambda: self.search_entry.focus_set()),
-            Command("new_login", "Create login", "Ctrl+N", lambda: self._new_typed("login")),
-            Command("new_note", "Create secure note", "", lambda: self._new_typed("note")),
-            Command("new_key", "Create API key", "", lambda: self._new_typed("api_key")),
-            Command("new_card", "Create card", "", lambda: self._new_typed("card")),
+            Command("new_login", "Create login", "Ctrl+N", lambda: self.new_item("login")),
+            Command("new_note", "Create secure note", "", lambda: self.new_item("note")),
+            Command("new_key", "Create API key", "", lambda: self.new_item("api_key")),
+            Command("new_card", "Create card", "", lambda: self.new_item("card")),
             Command("gen_password", "Generate password", "", self.fill_generated),
             Command("gen_passphrase", "Generate passphrase", "", self._fill_passphrase),
-            Command("totp", "Copy TOTP code", "", self.copy_totp),
+            Command("copy_password", "Copy password", "Ctrl+Shift+C", self.copy_password),
+            Command("copy_username", "Copy username", "Ctrl+Shift+U", self.copy_username),
+            Command("copy_url", "Copy URL", "Ctrl+Shift+W", self.copy_url),
+            Command("totp", "Copy TOTP code", "Ctrl+Shift+O", self.copy_totp),
             Command("tools", "Open Micro Tools", "Ctrl+T", self.show_tools),
             Command("audit", "Run security audit", "", self.show_audit),
             Command("integrity", "Check vault integrity", "", self.run_integrity_check),
@@ -1268,17 +1454,13 @@ class LockboxApp(tk.Tk):
             Command("settings", "Open settings", "", self.show_settings),
             Command("clipboard", "Clear clipboard now", "",
                     lambda: self.clipboard_helper.clear()),
-            Command("lock", "Lock vault", "Ctrl+L", self.lock),
+            Command("lock", "Lock vault", "Ctrl+L", self.request_lock),
         ]
         # The palette takes a grab; opening a second one over the first leaves
         # an unreachable window holding it.
         if self._palette is not None and self._palette.winfo_exists():
             self._palette.destroy()
         self._palette = CommandPalette(self, commands)
-
-    def _new_typed(self, item_type: str) -> None:
-        self.new_item()
-        self.type_var.set(item_type)
 
     def _fill_passphrase(self) -> None:
         from ..tools.generators import generate_passphrase
@@ -1287,19 +1469,26 @@ class LockboxApp(tk.Tk):
 
     # ---------------------------------------------------------------- tick --
     def _tick(self) -> None:
-        """Once a second: auto-lock check and TOTP countdown. Nothing else."""
+        """Once a second: clipboard countdown, auto-lock check, TOTP code."""
         try:
+            self._update_clip_status()
             if self.vault.unlocked:
                 if self.vault.check_autolock():
+                    # Nobody may be there to answer, and half-finished edits are
+                    # not ours to save, so drop them but say so.
+                    dropped = " Unsaved changes were discarded." if self._edited() else ""
                     self.clipboard_helper.clear_if_ours()
                     self.lock()
-                    self.unlock_message.configure(text="Vault locked automatically after idle.")
+                    self.unlock_message.configure(
+                        text="Vault locked automatically after idle." + dropped)
                 elif self.fields["totp_secret"].get().strip():
                     self._update_totp()
         finally:
             self.after(1000, self._tick)
 
     def _quit(self) -> None:
+        if not self._confirm_leave():
+            return
         if self.vault.unlocked:
             if self.vault.dirty:
                 try:

@@ -8,13 +8,13 @@ an audited implementation, arranged in the least surprising way.
 ```
   master password (never stored)
         |
-        |  Argon2id( salt=16B random, m=64 MiB, t=3, p=1 )
+        |  Argon2id( salt=16B random, m=256 MiB, t=3, p=4 )
         v
   KEK  (32 bytes, in a bytearray, wiped immediately after use)
         |
         |  AES-256-GCM decrypt( wrapped_dek, aad = "lockbox/dek-wrap/v1" || canonical(kdf header) )
         v
-  DEK  (32 bytes, random at vault creation, lives only while unlocked)
+  DEK  (32 bytes, replaced on password change, lives only while unlocked)
         |
         |  AES-256-GCM decrypt( body, aad = magic || version || header_len || header )
         v
@@ -23,21 +23,25 @@ an audited implementation, arranged in the least surprising way.
 
 ### Why two keys instead of one
 
-A single password-derived key would mean re-encrypting the entire vault on every
-password change, and would tie every backup to the password in force when it was
-made. With a wrapped DEK:
+With a random DEK wrapped by the password-derived key:
 
-- changing the master password rewrites 60 bytes, not the whole file;
+- saving needs only the DEK, so the KEK is wiped as soon as the vault is open;
 - a backup taken under the old password still opens with the old password,
   which is the behaviour people actually expect;
 - the DEK never depends on password strength for its own randomness.
+
+Changing the master password replaces the DEK as well, and rewrites `.prev`
+under the new keys. Re-wrapping the same DEK would be cheaper, but anyone with
+an old copy of the file and its old password could then read every later version.
+Old backups still open with the old password, so replace them if that password
+was exposed.
 
 ## Algorithms
 
 | Purpose | Choice | Source |
 | --- | --- | --- |
-| Password hashing | Argon2id, m=65536 KiB, t=3, p=1 | `argon2-cffi` (reference implementation) |
-| Fallback KDF | scrypt, N=32768, r=8, p=1 | stdlib `hashlib.scrypt` |
+| Password hashing | Argon2id, m=262144 KiB, t=3, p=4 | `argon2-cffi` (reference implementation) |
+| Fallback KDF | scrypt, N=131072, r=8, p=1 | stdlib `hashlib.scrypt` |
 | Encryption | AES-256-GCM, 96-bit nonce, 128-bit tag | `cryptography` → OpenSSL |
 | Key derivation from a key | HKDF-SHA256 (RFC 5869) | stdlib `hmac` + `hashlib` |
 | Randomness | `os.urandom` / `secrets` | OS CSPRNG |
@@ -48,12 +52,17 @@ made. With a wrapped DEK:
 
 ### Argon2 parameters
 
-64 MiB and three passes is the RFC 9106 second recommended profile, with memory
-raised. On the (slow, single-core) machine used for the benchmarks it costs
-0.21 s per guess. Higher memory would be better against GPUs; 64 MiB is the
-point where the interactive cost is still acceptable on old hardware. The
-parameters live in the header, are authenticated, and can be raised later
-without breaking existing vaults.
+Three passes and four lanes is the RFC 9106 second recommended profile, with its
+64 MiB of memory raised to 256 MiB. Memory is what limits parallel guessing on
+GPUs. On a 16-thread desktop it takes 0.21 s, or 0.55 s with a single lane.
+
+Lockbox 1.0.1 and earlier used 64 MiB and one lane. The parameters live in the header,
+so those vaults still open, and the first unlock that can write to the file
+moves them to the current defaults for the same algorithm. If that write fails
+the vault stays as it was. Backups are never rewritten.
+
+The header is read before anything can be authenticated, so costs beyond 4 GiB,
+64 passes or 64 lanes are refused instead of being attempted.
 
 ### The scrypt fallback
 

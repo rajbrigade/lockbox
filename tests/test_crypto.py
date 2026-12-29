@@ -214,13 +214,38 @@ class TestVaultFile(unittest.TestCase):
         with self.assertRaises(DecryptError):
             vaultfile.deserialize(bytes(blob), b"master")
 
-    def test_rewrap_keeps_the_same_dek(self):
-        new_keys = vaultfile.rewrap(self.keys, b"new-master", FAST_KDF)
-        blob = vaultfile.serialize(new_keys, self.payload)
-        payload, _ = vaultfile.deserialize(blob, b"new-master")
-        self.assertEqual(payload, self.payload)
-        with self.assertRaises(DecryptError):
-            vaultfile.deserialize(blob, b"master")
+    def test_absurd_kdf_costs_are_refused_before_use(self):
+        for algorithm, params in (
+            ("argon2id", {"memory_kib": 2 ** 31, "iterations": 3, "parallelism": 1}),
+            ("argon2id", {"memory_kib": 65536, "iterations": 10 ** 6, "parallelism": 1}),
+            ("argon2id", {"memory_kib": 65536, "iterations": 0, "parallelism": 1}),
+            ("scrypt", {"n": 2 ** 30, "r": 8, "p": 1}),
+            ("scrypt", {"n": 1000, "r": 8, "p": 1}),
+            ("scrypt", {"n": 1024}),
+        ):
+            with self.subTest(algorithm=algorithm, params=params), \
+                    self.assertRaises(VaultFormatError):
+                KDFParams.from_header(
+                    {"algorithm": algorithm, "salt": "00" * 16, "params": params})
+
+    def test_failed_replace_keeps_the_vault_in_place(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "v.lbx")
+            vaultfile.write_atomic(path, b"old")
+            real = os.replace
+
+            def replace(src, dst):
+                if src.endswith(".tmp"):
+                    raise PermissionError("in use")
+                real(src, dst)
+
+            with mock.patch("lockbox.core.vaultfile.os.replace", replace), \
+                    self.assertRaises(PermissionError):
+                vaultfile.write_atomic(path, b"new")
+            self.assertEqual(vaultfile.read_file(path), b"old")
 
     def test_keys_repr_does_not_leak(self):
         self.assertNotIn(self.keys.dek.hex()[:8], repr(self.keys))

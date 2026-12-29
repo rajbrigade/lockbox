@@ -20,7 +20,7 @@ A threat model is only useful if it names what is *not* covered. This one does.
 
 A stolen laptop, a lifted backup drive, a synced folder someone else can read, a
 recovered disk. They get an AES-256-GCM ciphertext whose key needs Argon2id at
-64 MiB and three passes per guess. Their cost scales with your master password's
+256 MiB and three passes per guess. Their cost scales with your master password's
 entropy, which is why Lockbox nags about that one password and nothing else.
 
 The header is plaintext but authenticated, so they cannot rewrite it to say

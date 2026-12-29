@@ -92,7 +92,7 @@ def peak_rss_mb():
 
 def current_rss_mb():
     """Resident set right now (Linux). Peak includes Argon2's transient
-    64 MiB buffer, which is released as soon as the key is derived."""
+    256 MiB buffer, which is released as soon as the key is derived."""
     try:
         with open("/proc/self/statm", encoding="ascii") as fh:
             pages = int(fh.read().split()[1])
@@ -193,7 +193,7 @@ def main() -> int:
         "resident_mb_with_vault_open": round(current_rss_mb(), 1),
         "peak_rss_mb": round(peak_rss_mb(), 1),
         "note": f"resident figure holds {args.items} decrypted items; the peak "
-                "includes Argon2's transient 64 MiB buffer",
+                "includes Argon2's transient 256 MiB buffer",
     }
 
     if args.json:

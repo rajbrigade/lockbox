@@ -64,7 +64,9 @@ def _open_vault(args) -> Vault:
     vault = Vault(args.vault)
     if not vault.exists:
         raise LockboxError(f"no vault at {vault.path}; run 'lockbox init' first")
-    vault.unlock(_read_password(args))
+    password = _read_password(args)
+    vault.unlock(password)
+    vault.upgrade_kdf(password)
     return vault
 
 

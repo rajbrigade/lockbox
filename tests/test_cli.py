@@ -273,6 +273,10 @@ class FakeClipboard(Clipboard):
         super().__init__(**kwargs)
         self.buffer = None
 
+    def _copy_native(self, text):
+        self.buffer = text
+        return True
+
     def _copy_tk(self, text):
         self.buffer = text
         return True
@@ -314,10 +318,37 @@ class TestClipboard(unittest.TestCase):
         scheduled[0][1]()  # fire the timer
         self.assertEqual(clip.paste(), "")
 
+    def test_older_timer_does_not_cut_a_newer_copy_short(self):
+        scheduled = []
+        clip = FakeClipboard(schedule=lambda ms, fn: scheduled.append(fn))
+        clip.copy("first", clear_after=20)
+        clip.copy("second", clear_after=20)
+        scheduled[0]()
+        self.assertEqual(clip.paste(), "second")
+        scheduled[1]()
+        self.assertEqual(clip.paste(), "")
+
+    def test_clear_leaves_non_text_content_alone(self):
+        clip = FakeClipboard()
+        clip.copy("secret", clear_after=0)
+        clip.buffer = ""  # what paste() reports for an image
+        self.assertFalse(clip.clear_if_ours())
+
+    def test_seconds_until_clear(self):
+        clip = FakeClipboard()
+        self.assertIsNone(clip.seconds_until_clear())
+        clip.copy("secret", clear_after=20)
+        self.assertEqual(clip.seconds_until_clear(), 20)
+        clip.clear()
+        self.assertIsNone(clip.seconds_until_clear())
+        clip.copy("secret", clear_after=0)
+        self.assertIsNone(clip.seconds_until_clear())
+
     def test_no_backend_raises(self):
         from lockbox.core.clipboard import ClipboardUnavailable
 
         clip = Clipboard()
+        clip._copy_native = lambda text: False
         clip._copy_tk = lambda text: False
         clip._copy_command = lambda text: False
         with self.assertRaises(ClipboardUnavailable):

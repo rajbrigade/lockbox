@@ -1,7 +1,7 @@
 # Testing guide
 
 ```bash
-python3 run_tests.py            # 218 tests, about 15 s
+python3 run_tests.py            # 256 tests, about 15 s
 python3 run_tests.py offline -v # only the offline / no-network proofs
 python3 run_tests.py -v         # verbose
 ```
@@ -16,12 +16,13 @@ cleanly if it is absent.
 
 | File | Tests | Covers |
 | --- | --- | --- |
-| `test_crypto.py` | 32 | CSPRNG, AEAD, HKDF, wiping, KDF, container format |
-| `test_vault.py` | 33 | Lifecycle, locking, auto-lock, integrity, model, search |
-| `test_tools.py` | 70 | Generators, analysis, TOTP/HOTP, QR, encoders, hashes, registry |
-| `test_portio.py` | 41 | Import, export, backup, restore, audit, breach datasets |
+| `test_crypto.py` | 33 | CSPRNG, AEAD, HKDF, wiping, KDF, container format |
+| `test_vault.py` | 40 | Lifecycle, locking, auto-lock, integrity, model, search |
+| `test_tools.py` | 71 | Generators, analysis, TOTP/HOTP, QR, encoders, hashes, registry |
+| `test_portio.py` | 43 | Import, export, backup, restore, audit, breach datasets |
 | `test_offline.py` | 15 | Network-blocked workflow, static scans, secret-leak checks |
-| `test_cli.py` | 27 | Every CLI command end to end, clipboard behaviour |
+| `test_cli.py` | 35 | Every CLI command end to end, clipboard behaviour |
+| `test_ui.py` | 19 | Copy, cut, paste, undo and unsaved edits in the window; skipped without a display |
 
 ## Principles
 

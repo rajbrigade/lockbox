@@ -75,16 +75,6 @@ def new_keys(password: bytes, kdf: KDFParams) -> VaultKeys:
     return VaultKeys(kdf=kdf, dek=dek, wrapped_dek=wrapped)
 
 
-def rewrap(keys: VaultKeys, new_password: bytes, new_kdf: KDFParams) -> VaultKeys:
-    """Re-wrap the same DEK under a new master password (no re-encryption)."""
-    kek = derive(new_password, new_kdf)
-    try:
-        wrapped = crypto.encrypt(bytes(kek), bytes(keys.dek), _kdf_aad(new_kdf))
-    finally:
-        crypto.wipe(kek)
-    return VaultKeys(kdf=new_kdf, dek=keys.dek, wrapped_dek=wrapped)
-
-
 def _build_header(keys: VaultKeys) -> Dict[str, Any]:
     return {
         "cipher": "AES-256-GCM",
@@ -174,14 +164,21 @@ def write_atomic(path: str, blob: bytes, keep_previous: bool = True) -> None:
     except Exception:
         _quiet_unlink(tmp)
         raise
+    prev = path + ".prev"
     if keep_previous and os.path.exists(path):
         try:
-            prev = path + ".prev"
             os.replace(path, prev)
             os.chmod(prev, _FILE_MODE)
         except OSError:
             pass
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        # Put the old vault back rather than leave nothing under its name.
+        if keep_previous and not os.path.exists(path) and os.path.exists(prev):
+            os.replace(prev, path)
+        _quiet_unlink(tmp)
+        raise
     os.chmod(path, _FILE_MODE)
     try:
         dfd = os.open(directory, os.O_RDONLY)

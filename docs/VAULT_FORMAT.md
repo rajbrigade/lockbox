@@ -34,7 +34,7 @@ stability matters because these exact bytes are the AAD.
   "compression": "zlib",
   "kdf": {
     "algorithm": "argon2id",
-    "params": {"iterations": 3, "memory_kib": 65536, "parallelism": 1},
+    "params": {"iterations": 3, "memory_kib": 262144, "parallelism": 4},
     "salt": "1f8b3c...32 hex chars..."
   },
   "wrapped_dek": "…hex: 12-byte nonce ‖ 32-byte ciphertext ‖ 16-byte tag…"
@@ -120,7 +120,8 @@ At no point does a partially written file occupy the vault's path.
 ## Reading
 
 1. Check the magic and version. Unknown version → refuse; do not guess.
-2. Parse the header; reject if `kdf` or `wrapped_dek` is missing.
+2. Parse the header; reject if `kdf` or `wrapped_dek` is missing, or if the KDF
+   costs are implausibly high.
 3. Derive the KEK from the password and `kdf.salt`.
 4. Unwrap the DEK. Failure here means wrong password (or tampering).
 5. Decrypt the body with AAD = prefix. Failure means tampering.
