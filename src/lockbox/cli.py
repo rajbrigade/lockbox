@@ -64,7 +64,9 @@ def _open_vault(args) -> Vault:
     vault = Vault(args.vault)
     if not vault.exists:
         raise LockboxError(f"no vault at {vault.path}; run 'lockbox init' first")
-    vault.unlock(_read_password(args))
+    password = _read_password(args)
+    vault.unlock(password)
+    vault.upgrade_kdf(password)
     return vault
 
 
@@ -461,9 +463,9 @@ def cmd_tools(args) -> int:
         if hasattr(result, "to_dict"):
             result = result.to_dict()
         if args.json or isinstance(result, (dict, list)):
-            print(json.dumps(result, indent=2, default=str, ensure_ascii=False))
+            _print(json.dumps(result, indent=2, default=str, ensure_ascii=False))
         else:
-            print(result)
+            _print(result)
         return 0
     for category, tools in by_category().items():
         print(f"\n{category}")
@@ -471,6 +473,29 @@ def cmd_tools(args) -> int:
             print(f"  {tool.id:<18} {tool.summary}")
     print(f"\n{len(TOOLS)} tools, all local, none touching the network.")
     return 0
+
+
+def _print(text: Any) -> None:
+    """Print text that may contain characters the console cannot encode.
+
+    The QR renderer emits half-block characters, and a Windows console still
+    defaults to a legacy code page that has none of them. Switching this
+    stream to UTF-8 keeps the drawing intact; if even that is refused, the
+    output degrades to replacement characters rather than a traceback.
+    """
+    try:
+        print(text)
+        return
+    except UnicodeEncodeError:
+        pass
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+        print(text)
+        return
+    except (AttributeError, OSError, UnicodeEncodeError):
+        pass
+    encoding = sys.stdout.encoding or "ascii"
+    print(str(text).encode(encoding, "replace").decode(encoding))
 
 
 def _coerce(value: str) -> Any:

@@ -440,3 +440,18 @@ def to_pbm(matrix: List[List[int]], quiet: int = 4) -> bytes:
     rows += [[0] * size for _ in range(quiet)]
     body = "\n".join(" ".join(str(v) for v in row) for row in rows)
     return f"P1\n{size} {size}\n{body}\n".encode("ascii")
+
+
+# ------------------------------------------------------------- text entry --
+# `encode` takes data and the renderers take a matrix, which makes them awkward
+# to reach from the generic tool runner (CLI `lockbox tools qr_svg ...` and the
+# Micro Tools window both pass plain keyword arguments). These two wrappers are
+# the text-in / drawing-out form of the same pipeline.
+def svg_from_text(text: str, ec: str = "M", scale: int = 4, quiet: int = 4) -> str:
+    """Encode `text` and return a self-contained SVG QR code."""
+    return to_svg(encode(text, ec=ec), scale=scale, quiet=quiet)
+
+
+def text_from_text(text: str, ec: str = "M", quiet: int = 2, blocks: bool = True) -> str:
+    """Encode `text` and return a QR code drawn with block characters."""
+    return to_text(encode(text, ec=ec), quiet=quiet, blocks=blocks)

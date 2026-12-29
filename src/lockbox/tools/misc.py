@@ -174,9 +174,9 @@ def environment_report() -> Dict[str, Any]:
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "argon2_available": ARGON2_AVAILABLE,
-        "clipboard_backends": [
+        "clipboard_backends": ["user32"] if sys.platform == "win32" else [
             name
-            for name in ("wl-copy", "xclip", "xsel", "pbcopy", "clip")
+            for name in ("wl-copy", "xclip", "xsel", "pbcopy")
             if shutil.which(name)
         ],
         "tk_available": _tk_available(),

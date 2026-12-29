@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, asdict
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
-from .errors import KDFUnavailableError
+from .errors import KDFUnavailableError, VaultFormatError
 
 try:  # pragma: no cover - availability depends on the install
     from argon2.low_level import Type as _Argon2Type, hash_secret_raw as _argon2_raw
+    from argon2.exceptions import HashingError as _Argon2Error
 
     ARGON2_AVAILABLE = True
 except Exception:  # pragma: no cover
@@ -26,13 +27,17 @@ except Exception:  # pragma: no cover
 SALT_LEN = 16
 KEY_LEN = 32
 
-# Defaults: ~64 MiB, ~0.15-0.4 s on a 2020-era laptop core. Interactive-grade,
-# per the Argon2 RFC 9106 second recommended option, raised in memory.
-ARGON2_DEFAULTS = {"memory_kib": 65536, "iterations": 3, "parallelism": 1}
-SCRYPT_DEFAULTS = {"n": 32768, "r": 8, "p": 1}
+# RFC 9106's second recommended option (t=3, p=4) with four times its memory.
+# Memory is what makes guessing on a GPU expensive; the four lanes let a normal
+# CPU fill it in about 0.2 s.
+ARGON2_DEFAULTS = {"memory_kib": 262144, "iterations": 3, "parallelism": 4}
+SCRYPT_DEFAULTS = {"n": 131072, "r": 8, "p": 1}
 
-# scrypt needs maxmem >= 128*N*r*p; give headroom.
-_SCRYPT_MAXMEM = 128 * 32768 * 8 * 1 * 2
+# The header is read before anything can be authenticated, so a damaged or
+# hostile file must not be able to ask for all the memory in the machine.
+_MEMORY_MAX = 4 * 1024 * 1024 * 1024
+_PASSES_MAX = 64
+_LANES_MAX = 64
 
 
 @dataclass(frozen=True)
@@ -50,11 +55,48 @@ class KDFParams:
 
     @staticmethod
     def from_header(d: Dict[str, Any]) -> "KDFParams":
-        return KDFParams(
-            algorithm=str(d["algorithm"]),
-            salt=bytes.fromhex(d["salt"]),
-            params={str(k): int(v) for k, v in dict(d["params"]).items()},
-        )
+        try:
+            parsed = KDFParams(
+                algorithm=str(d["algorithm"]),
+                salt=bytes.fromhex(d["salt"]),
+                params={str(k): int(v) for k, v in dict(d["params"]).items()},
+            )
+            memory, passes, lanes = parsed._cost()
+            if parsed.algorithm == "scrypt" and parsed.params["n"].bit_count() != 1:
+                raise ValueError("scrypt N must be a power of two")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise VaultFormatError("corrupt key derivation settings") from exc
+        if not (0 < memory <= _MEMORY_MAX and 0 < passes <= _PASSES_MAX
+                and 0 < lanes <= _LANES_MAX):
+            raise VaultFormatError("key derivation settings are out of range")
+        return parsed
+
+    def _cost(self) -> Tuple[int, int, int]:
+        """(memory in bytes, passes over it, lanes)."""
+        p = self.params
+        if self.algorithm == "argon2id":
+            return p["memory_kib"] * 1024, p["iterations"], p["parallelism"]
+        if self.algorithm == "scrypt":
+            return 128 * p["n"] * p["r"], p["p"], 1
+        raise KDFUnavailableError(f"unknown KDF: {self.algorithm!r}")
+
+    def is_weaker_than_default(self) -> bool:
+        """Whether today's defaults for the same algorithm cost more to guess.
+
+        The algorithm is never switched: a scrypt vault may belong to a machine
+        without argon2-cffi, which could not open it afterwards.
+        """
+        defaults = ARGON2_DEFAULTS if self.algorithm == "argon2id" else SCRYPT_DEFAULTS
+        memory, passes, _ = self._cost()
+        want_memory, want_passes, _ = KDFParams(self.algorithm, b"", defaults)._cost()
+        return memory <= want_memory and memory * passes < want_memory * want_passes
+
+    def renewed(self) -> "KDFParams":
+        """Today's defaults for the same algorithm, with a fresh salt."""
+        from .crypto import random_bytes
+
+        defaults = ARGON2_DEFAULTS if self.algorithm == "argon2id" else SCRYPT_DEFAULTS
+        return KDFParams(self.algorithm, random_bytes(SALT_LEN), dict(defaults))
 
 
 def default_params() -> KDFParams:
@@ -77,15 +119,18 @@ def derive(password: bytes, kp: KDFParams) -> bytearray:
             raise KDFUnavailableError(
                 "This vault uses Argon2id; install argon2-cffi to open it."
             )
-        raw = _argon2_raw(
-            secret=bytes(password),
-            salt=kp.salt,
-            time_cost=int(kp.params["iterations"]),
-            memory_cost=int(kp.params["memory_kib"]),
-            parallelism=int(kp.params["parallelism"]),
-            hash_len=KEY_LEN,
-            type=_Argon2Type.ID,
-        )
+        try:
+            raw = _argon2_raw(
+                secret=bytes(password),
+                salt=kp.salt,
+                time_cost=int(kp.params["iterations"]),
+                memory_cost=int(kp.params["memory_kib"]),
+                parallelism=int(kp.params["parallelism"]),
+                hash_len=KEY_LEN,
+                type=_Argon2Type.ID,
+            )
+        except _Argon2Error as exc:  # in practice, the memory was not available
+            raise KDFUnavailableError(f"key derivation failed: {exc}") from exc
     elif kp.algorithm == "scrypt":
         raw = hashlib.scrypt(
             bytes(password),
@@ -94,7 +139,8 @@ def derive(password: bytes, kp: KDFParams) -> bytearray:
             r=int(kp.params["r"]),
             p=int(kp.params["p"]),
             dklen=KEY_LEN,
-            maxmem=_SCRYPT_MAXMEM,
+            # OpenSSL needs a little over 128*N*r, plus 128*r for each lane.
+            maxmem=2 * kp._cost()[0] + 1024 * 1024,
         )
     else:
         raise KDFUnavailableError(f"unknown KDF: {kp.algorithm!r}")

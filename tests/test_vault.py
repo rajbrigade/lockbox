@@ -9,7 +9,7 @@ import time
 import unittest
 
 from lockbox.core.errors import DecryptError, VaultFormatError, VaultLockedError
-from lockbox.core.kdf import KDFParams
+from lockbox.core.kdf import ARGON2_DEFAULTS, KDFParams
 from lockbox.core.model import Item, normalise_payload
 from lockbox.core.search import parse_query, search
 from lockbox.core.vault import Vault, default_vault_path
@@ -120,6 +120,39 @@ class TestLifecycle(VaultTestCase):
         reopened.unlock(b"a whole new password")
         self.assertEqual(len(reopened.items()), 1)
         reopened.lock()
+
+    def test_password_change_replaces_the_data_key_everywhere(self):
+        old = bytes(self.vault._keys.dek)
+        self.vault.change_master_password(b"a whole new password")
+        self.assertNotEqual(bytes(self.vault._keys.dek), old)
+        for path in (self.path, self.path + ".prev"):
+            Vault(path).unlock(b"a whole new password")
+
+    def test_weak_kdf_is_upgraded_once(self):
+        self.add(title="Item", password="p")
+        self.vault.save()
+        weak = KDFParams("argon2id", b"0" * 16,
+                         {"memory_kib": 1024, "iterations": 1, "parallelism": 1})
+        self.vault._rekey(PASSWORD, weak)
+        self.assertTrue(self.vault.upgrade_kdf(PASSWORD))
+        self.assertFalse(self.vault.upgrade_kdf(PASSWORD))
+        reopened = Vault(self.path)
+        reopened.unlock(PASSWORD)
+        self.assertEqual(reopened._keys.kdf.params, ARGON2_DEFAULTS)
+        self.assertEqual([i.password for i in reopened.items()], ["p"])
+
+    def test_upgrade_keeps_scrypt_vaults_on_scrypt(self):
+        self.assertTrue(self.vault.upgrade_kdf(PASSWORD))
+        self.assertEqual(self.vault._keys.kdf.algorithm, "scrypt")
+
+    def test_failed_upgrade_leaves_the_vault_usable(self):
+        from unittest import mock
+
+        with mock.patch("lockbox.core.vaultfile.write_atomic", side_effect=PermissionError):
+            self.assertFalse(self.vault.upgrade_kdf(PASSWORD))
+        self.add(title="Still works")
+        self.vault.save()
+        Vault(self.path).unlock(PASSWORD)
 
     def test_previous_copy_kept_on_save(self):
         self.add(title="one")

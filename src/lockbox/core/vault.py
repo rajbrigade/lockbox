@@ -14,7 +14,7 @@ import time
 from typing import Any, Dict, Iterable, List, Optional
 
 from . import crypto, vaultfile
-from .errors import VaultLockedError
+from .errors import LockboxError, VaultLockedError
 from .kdf import KDFParams, default_params
 from .model import Item, empty_payload, normalise_payload, now
 
@@ -127,9 +127,46 @@ class Vault:
 
     def change_master_password(self, new_password: bytes) -> None:
         self._require()
+        self._rekey(new_password, default_params())
+
+    def upgrade_kdf(self, password: bytes) -> bool:
+        """Move a vault made with weaker key derivation up to today's defaults.
+
+        `password` must be the one that just unlocked it. Returns True if the
+        file was rewritten. Failing is harmless and not reported: the vault
+        stays open and readable as it was, for example on read-only media or a
+        machine short of memory.
+        """
+        self._require()
         assert self._keys is not None
-        self._keys = vaultfile.rewrap(self._keys, new_password, default_params())
-        self.save()
+        if not self._keys.kdf.is_weaker_than_default():
+            return False
+        try:
+            self._rekey(password, self._keys.kdf.renewed())
+        except (OSError, MemoryError, LockboxError):
+            return False
+        return True
+
+    def _rekey(self, password: bytes, kdf: KDFParams) -> None:
+        """Re-encrypt under a new data key as well as a new password key.
+
+        Keeping the old data key would let anyone who has an old copy of the
+        file and its old password go on reading every later version.
+        """
+        old = self._keys
+        assert old is not None
+        self._keys = vaultfile.new_keys(password, kdf)
+        try:
+            self.save()
+        except BaseException:
+            self._keys.wipe()
+            self._keys = old
+            raise
+        old.wipe()
+        try:
+            self.save()  # again, so that .prev is not left under the old key
+        except OSError:
+            pass
 
     def kdf_description(self) -> str:
         from .kdf import describe

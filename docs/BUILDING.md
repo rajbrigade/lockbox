@@ -85,8 +85,8 @@ one-directory build costs essentially nothing over plain Python.
   directory on every launch, which on Windows also means Defender scans the
   extracted tree each time. The window can take several seconds to appear.
   `python build.py --onedir` removes that entirely.
-- **Console flashes** during clipboard operations were a bug, fixed by passing
-  `CREATE_NO_WINDOW` to every subprocess. If you still see one, say which
+- **Console flashes** during clipboard operations were a bug. Windows now uses the
+  clipboard API directly and starts no process for it. If you still see one, say which
   action triggered it -- something is spawning a process that should not be.
 - **First-launch slowness** that never recurs is usually Defender scanning the
   freshly extracted files. Excluding the install folder from real-time scanning

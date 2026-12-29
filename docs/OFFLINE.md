@@ -111,7 +111,8 @@ Local-only side effects worth knowing about:
   software may copy them — they are encrypted, so that is safe, but it is your
   system doing it, not Lockbox.
 - Copying a password puts it on the system clipboard, readable by other local
-  processes until it is cleared.
+  processes until it is cleared. On Windows it is marked to stay out of the
+  Win+V clipboard history and the cloud clipboard.
 - A plaintext export writes readable secrets to a path you choose. It requires
   typing `I UNDERSTAND`, is written mode 0600, and is refused outright if the
   path looks like a cloud-sync folder.

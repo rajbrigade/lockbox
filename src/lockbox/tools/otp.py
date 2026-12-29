@@ -180,3 +180,21 @@ def parse_otpauth(uri: str) -> OTPConfig:
     )
     config.validate()
     return config
+
+
+def current_code(
+    secret: str,
+    digits: int = 6,
+    period: int = 30,
+    algorithm: str = "SHA1",
+    at: Optional[float] = None,
+) -> Dict[str, object]:
+    """`current()` for callers that have a bare secret rather than an OTPConfig.
+
+    The generic tool runner can only pass scalars, so it cannot build the
+    dataclass `current()` wants.
+    """
+    return current(
+        OTPConfig(secret=secret, digits=digits, period=period, algorithm=algorithm),
+        at=at,
+    )

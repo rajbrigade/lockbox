@@ -86,6 +86,24 @@ lockbox init
 lockbox gui
 ```
 
+Copying from the item list:
+
+| Keys | Copies |
+|---|---|
+| `Ctrl+C` (list focused) or `Ctrl+Shift+C` | Password |
+| `Ctrl+Shift+U` | Username |
+| `Ctrl+Shift+W` | URL |
+| `Ctrl+Shift+O` | Current TOTP code |
+
+Double-clicking a row copies its password, or its username from that column.
+Right-click a row or any text field for a menu. Everything copied inside Lockbox
+is cleared after the delay in Settings, and on Windows is kept out of the
+clipboard history (`Win+V`) and cloud clipboard.
+
+Switching items, starting a new one, locking or quitting with unsaved edits asks
+whether to save them. Auto-lock does not wait for an answer: it discards the
+edits and says so on the unlock screen.
+
 ### Items
 
 Add an item:
@@ -140,11 +158,19 @@ Generate a passphrase without opening the vault:
 lockbox gen passphrase --words 6
 ```
 
-List available tools:
+List available tools, then run one with keyword arguments:
 
 ```bash
 lockbox tool
+lockbox tool hash --arg text=hello --arg algorithm=sha256
+lockbox tool qr_text --arg text="otpauth://totp/me?secret=JBSWY3DPEHPK3PXP"
 ```
+
+In the GUI the same tools live in the Micro Tools window (`Ctrl+T`). It opens on
+panels for the ones used constantly -- password, passphrase, a live TOTP code
+with its countdown and QR, and the strength analyzer -- and its "All tools" tab
+builds a form for every other tool from that tool's own signature, so each
+argument arrives as a real control rather than a string of `key=value` pairs.
 
 ---
 
